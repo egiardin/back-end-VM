@@ -4,7 +4,7 @@ from folders import create_hotel_dir
 from copie_site import copie_site
 from scrap_site import scrape_site
 from extract_contacts import extract_contacts
-from r2_deploy import deploy_batch
+from r2_deploy import deploy_hotel
 from r2_deploy import create_demo_url
 from build_rag import generate_rag_file
 from pathlib import Path
