@@ -1,3 +1,4 @@
+
 import asyncio
 import json
 import os
@@ -124,14 +125,31 @@ async def run_workflow(items):
     try:
         start = now()
 
-        contacts = await workflow_start(items)
+        async def send_hotel_result(result):
+            # Un seul hôtel par requête : la ligne peut être ajoutée ou mise
+            # à jour dans Google Sheets dès que son traitement est terminé.
+            try:
+                await asyncio.to_thread(
+                    send_contacts_to_google_sheets,
+                    [result],
+                )
+            except Exception as error:
+                # Une panne Sheets ne doit pas transformer un hôtel réussi
+                # en échec de démo ni interrompre les hôtels suivants.
+                print(
+                    f"[WORKFLOW] Échec d'envoi Google Sheets pour "
+                    f"{result.get('nom', '')}: {repr(error)}"
+                )
+
+        contacts = await workflow_start(
+            items,
+            on_hotel_finished=send_hotel_result,
+        )
 
         print(
             f"[WORKFLOW] Extraction terminée en "
             f"{duration(start):.3f}s"
         )
-
-        send_contacts_to_google_sheets(contacts)
 
     except Exception as error:
         print(f"[WORKFLOW] Erreur : {repr(error)}")
