@@ -97,7 +97,8 @@ async def process_hotel(hotel):
     # 5. DEPLOYMENT
     # --------------------------------------------------------
 
-    deploy_batch(hotel_dir.parent)
+
+    deploy_hotel(hotel_dir)
 
 
     # --------------------------------------------------------
