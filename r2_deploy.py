@@ -100,3 +100,27 @@ def deploy_batch(batch_dir: str):
 
 def create_demo_url(batch_name: str, hotel_id: str) -> str:
     return f"https://demo.sacha-ai.com/{batch_name}/{hotel_id}"
+
+
+def deploy_hotel(hotel_dir):
+    hotel_dir = Path(hotel_dir)
+    batch_name = hotel_dir.parent.name
+    hotel_id = hotel_dir.name
+
+    files = ["homepage.png", "connaissance.json"]
+
+    # Vérifier uniquement les fichiers de cet hôtel.
+    for filename in files:
+        if not (hotel_dir / filename).is_file():
+            raise ValueError(
+                f"{hotel_id} ne contient pas {filename}."
+            )
+
+    # Envoyer uniquement les fichiers de cet hôtel.
+    for filename in files:
+        upload_file(
+            hotel_dir / filename,
+            f"demos/{batch_name}/{hotel_id}/{filename}",
+        )
+
+    print(f"✓ {hotel_id} déployé avec succès.", flush=True)
