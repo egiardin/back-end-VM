@@ -149,54 +149,70 @@ def normalize_url(url):
 # WORKFLOW
 # ============================================================
 
-async def start(hotels):
+async def start(hotels, on_hotel_finished=None):
+    import traceback
+    from folders import slugify
 
-
-    list_contacts = []
+    results = []
 
     for hotel in hotels:
-
-        hotel["url"] = normalize_url(hotel["url"])
+        site_id = str(hotel.get("site_id") or "").strip()
 
         try:
+            # Identifiant utilisable même si la création de démo échoue.
+            if not site_id:
+                site_id = "-".join([
+                    slugify(str(hotel.get("nom", ""))),
+                    slugify(str(hotel.get("code_postal", ""))),
+                    slugify(str(hotel.get("capacite_accueil", ""))),
+                ])
 
+            hotel = dict(hotel)
+            hotel["url"] = normalize_url(hotel["url"])
 
             resultat = await process_hotel(hotel)
 
-            list_contacts.append(
-                {
-                    "url": resultat["url"],
-                    "emails": resultat["contacts"]["emails"],
-                    "phones": resultat["contacts"]["phones"],
-                    "site_id": resultat["site_id"], 
-                    "demo_url": resultat["demo_url"]
-                }
-            )
-        except Exception as error:
+            result_row = {
+                "nom": hotel.get("nom", ""),
+                "url": resultat["url"],
+                "emails": resultat["contacts"]["emails"],
+                "phones": resultat["contacts"]["phones"],
+                "site_id": site_id or resultat["site_id"],
+                "demo_url": resultat["demo_url"],
+                "statut": "Terminé",
+                "log": "",
+            }
 
+        except Exception:
+            error_log = traceback.format_exc()
+            print(error_log, flush=True)
 
-            print()
-            print(
-                "========================================"
-            )
-            print(
-                f"✗ ERREUR : {hotel['nom']}"
-            )
-            print(
-                "========================================"
-            )
+            result_row = {
+                "nom": hotel.get("nom", ""),
+                "url": hotel.get("url", ""),
+                "emails": [],
+                "phones": [],
+                "site_id": site_id,
+                "demo_url": "",
+                "statut": "Problème",
+                "log": error_log,
+            }
 
-            print(
-                error
-            )
+        results.append(result_row)
 
-            print()
+        # Attend l'envoi de cet hôtel avant de commencer le suivant.
+        if on_hotel_finished is not None:
+            try:
+                await on_hotel_finished(result_row)
+            except Exception:
+                print(
+                    "[WORKFLOW] Échec de transmission vers Google Sheets "
+                    f"pour {result_row['nom']}",
+                    flush=True,
+                )
+                traceback.print_exc()
 
-
-            # Passe à l'hôtel suivant
-            continue
-
-    return list_contacts
+    return results
 
 
 
