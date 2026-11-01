@@ -1,5 +1,4 @@
 import asyncio
-import traceback
 
 from folders import create_hotel_dir
 from copie_site import copie_site
@@ -94,6 +93,110 @@ async def process_hotel(hotel):
 
     demo_url = create_demo_url(hotel_dir.parent.name, hotel_dir.name)
 
+    # --------------------------------------------------------
+    # 5. DEPLOYMENT
+    # --------------------------------------------------------
+
+    deploy_batch(hotel_dir.parent)
+
+
+    # --------------------------------------------------------
+    # TERMINÉ
+    # --------------------------------------------------------
+
+    print()
+    print("========================================")
+    print(f"✓ TERMINÉ : {nom}")
+    print("========================================")
+
+
+    print(
+        f"Démo : {fichier_html}"
+    )
+
+
+    print(
+        "Connaissance : "
+        f"{scraping['knowledge_file']}"
+    )
+
+
+    print(
+        f"Emails : {contacts['emails']}"
+    )
+
+
+    print(
+        f"Téléphones : {contacts['phones']}"
+    )
+
+
+    print()
+
+
+    return { "nom": nom, "url": url, "hotel_dir": hotel_dir, "html": fichier_html, "knowledge_file": scraping["knowledge_file"], "contacts": contacts , "demo_url": demo_url, "site_id": site_id }
+
+def normalize_url(url):
+
+    url = str(url).strip()
+
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+
+    return url
+
+# ============================================================
+# WORKFLOW
+# ============================================================
+
+async def start(hotels):
+
+
+    list_contacts = []
+
+    for hotel in hotels:
+
+        hotel["url"] = normalize_url(hotel["url"])
+
+        try:
+
+
+            resultat = await process_hotel(hotel)
+
+            list_contacts.append(
+                {
+                    "url": resultat["url"],
+                    "emails": resultat["contacts"]["emails"],
+                    "phones": resultat["contacts"]["phones"],
+                    "site_id": resultat["site_id"], 
+                    "demo_url": resultat["demo_url"]
+                }
+            )
+        except Exception as error:
+
+
+            print()
+            print(
+                "========================================"
+            )
+            print(
+                f"✗ ERREUR : {hotel['nom']}"
+            )
+            print(
+                "========================================"
+            )
+
+            print(
+                error
+            )
+
+            print()
+
+
+            # Passe à l'hôtel suivant
+            continue
+
+    return list_contacts
 
 
 
