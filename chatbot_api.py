@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import time
+from threading import Lock
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
@@ -15,6 +16,8 @@ import numpy as np
 from pydantic import BaseModel
 import requests
 import uvicorn
+from sentence_transformers import SentenceTransformer
+from starlette.concurrency import run_in_threadpool
 
 # ----------------------------------------------------
 # 0. Initialisation & Environnement
@@ -32,6 +35,25 @@ if not api_key:
     raise ValueError("GEMINI_API_KEY introuvable dans le fichier .env.")
 
 gemini_client = genai.Client(api_key=api_key)
+
+EMBEDDING_MODEL_NAME = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+_embedding_model = None
+_embedding_lock = Lock()
+
+
+def embed_query(query: str) -> np.ndarray:
+    """Charge une seule fois le modèle par processus et encode sur CPU."""
+    global _embedding_model
+    with _embedding_lock:
+        if _embedding_model is None:
+            print("Chargement du modèle local d'embeddings...")
+            _embedding_model = SentenceTransformer(EMBEDDING_MODEL_NAME, device="cpu")
+        return _embedding_model.encode(
+            query,
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+            show_progress_bar=False,
+        ).astype(np.float32)
 
 # ----------------------------------------------------
 # 1. Application FastAPI
@@ -91,17 +113,28 @@ def search_relevant_chunks(
     2. Calcule la similarité cosinus avec les vecteurs pré-enregistrés en RAM.
     3. Renvoie les top_k blocs textuels les plus pertinents.
     """
-    # 1. Embedding de la question utilisateur
-    res = gemini_client.models.embed_content(
-        model="gemini-embedding-001", contents=query
-    )
-    query_vector = np.array(res.embeddings[0].values, dtype=np.float32)
+    if not rag_data or top_k <= 0:
+        return ""
+
+    # Documents et questions doivent utiliser exactement le même modèle.
+    query_vector = embed_query(query)
     query_norm = np.linalg.norm(query_vector)
 
     # 2. Similarité cosinus vectorielle
     scores = []
     for item in rag_data:
         doc_vector = np.array(item["vector"], dtype=np.float32)
+        if doc_vector.shape != query_vector.shape:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Index RAG incompatible avec le modèle local. Régénérez "
+                    "connaissance.json avec " + EMBEDDING_MODEL_NAME
+                    + ", republiez-le sur R2 et rechargez le cache du backend."
+                ),
+            )
+        if not np.all(np.isfinite(doc_vector)):
+            raise HTTPException(status_code=503, detail="Index RAG invalide : vecteur non fini.")
         doc_norm = np.linalg.norm(doc_vector)
 
         if query_norm > 0 and doc_norm > 0:
@@ -158,11 +191,12 @@ async def chat(request: ChatRequest):
 
     # 2. Récupération des données RAG pré-calculées
     t_start = time.time()
-    rag_data = load_hotel_rag(request.batch, request.site_id)
+    rag_data = await run_in_threadpool(load_hotel_rag, request.batch, request.site_id)
 
     # 3. Recherche sémantique vectorielle (top_k=5 pour couvrir toutes les spécialités)
     t_vec = time.time()
-    relevant_context = search_relevant_chunks(
+    relevant_context = await run_in_threadpool(
+        search_relevant_chunks,
         request.message, rag_data, top_k=5
     )
     print(
