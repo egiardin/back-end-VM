@@ -241,7 +241,43 @@ def send_contacts_to_google_sheets(contacts):
     response.raise_for_status()
     return response.text
 
+async def warm_demo_cache(batch: str, site_id: str):
+    """Prépare le cache avant l'envoi de la démo à Google Sheets."""
+    started = now()
 
+    for attempt in range(1, 4):
+        try:
+            print(
+                f"[CACHE] Préparation {batch}/{site_id} "
+                f"({attempt}/3)",
+                flush=True,
+            )
+
+            await asyncio.to_thread(
+                load_hotel_rag,
+                batch,
+                site_id,
+            )
+
+            print(
+                f"[CACHE] PRÊT : {batch}/{site_id} "
+                f"en {duration(started):.3f}s",
+                flush=True,
+            )
+            return
+
+        except HTTPException as error:
+            if (
+                error.status_code not in (404, 500, 502, 503, 504)
+                or attempt == 3
+            ):
+                raise RuntimeError(
+                    f"Démo déployée, mais cache non préparé : "
+                    f"{batch}/{site_id}. {error.detail}"
+                ) from error
+
+            await asyncio.sleep(attempt * 2)
+            
 async def run_workflow(items):
     try:
         start = now()
@@ -265,6 +301,7 @@ async def run_workflow(items):
         contacts = await workflow_start(
             items,
             on_hotel_finished=send_hotel_result,
+            on_demo_deployed=warm_demo_cache
         )
 
         print(
