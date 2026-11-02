@@ -28,45 +28,46 @@ def generate_rag_file(markdown_path: Path, output_json_path: Path) -> Path:
     if not markdown_path.exists():
         raise FileNotFoundError(f"{markdown_path} introuvable.")
 
+    from sentence_transformers import SentenceTransformer
+
+    # Le modèle n'est chargé qu'une seule fois
+    if not hasattr(generate_rag_file, "embedding_model"):
+        print("   ↳ Chargement du modèle local d'embeddings...")
+        generate_rag_file.embedding_model = SentenceTransformer(
+            "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+            device="cpu",
+        )
+
     with open(markdown_path, "r", encoding="utf-8") as f:
         raw_text = f.read()
 
     chunks = chunk_text(raw_text)
     print(f"   ↳ {len(chunks)} blocs à vectoriser...")
 
+    batch_size = 32
     rag_data = []
-    batch_size = 15  # Réduit de 50 à 15 pour rester sous les limites TPM
 
     for i in range(0, len(chunks), batch_size):
         batch_chunks = chunks[i : i + batch_size]
 
-        # Retry loop avec backoff en cas de quota 429
-        success = False
-        delay = 2
-        while not success:
-            try:
-                response = client.models.embed_content(
-                    model="gemini-embedding-001",
-                    contents=batch_chunks,
-                )
-                for chunk, emb in zip(batch_chunks, response.embeddings):
-                    rag_data.append({"text": chunk, "vector": emb.values})
-                success = True
-                # Petite temporisation de précaution entre chaque paquet
-                time.sleep(0.8)
+        embeddings = generate_rag_file.embedding_model.encode(
+            batch_chunks,
+            batch_size=batch_size,
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )
 
-            except Exception as e:
-                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
-                    print(
-                        f"   ⏳ Limite API atteinte (429). Pause de {delay}s avant nouvel essai..."
-                    )
-                    time.sleep(delay)
-                    delay *= 2  # Double le temps d'attente si ça bloque encore
-                else:
-                    raise e
+        for chunk, embedding in zip(batch_chunks, embeddings):
+            rag_data.append(
+                {
+                    "text": chunk,
+                    "vector": embedding.tolist(),
+                }
+            )
 
         print(
-            f"   ↳ Progression vectorisation : {min(i + batch_size, len(chunks))}/{len(chunks)}"
+            f"   ↳ Progression vectorisation : "
+            f"{min(i + batch_size, len(chunks))}/{len(chunks)}"
         )
 
     with open(output_json_path, "w", encoding="utf-8") as f:
