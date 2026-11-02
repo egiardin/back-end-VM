@@ -12,8 +12,7 @@ from pathlib import Path
 # ============================================================
 # UN HÔTEL
 # ============================================================
-
-async def process_hotel(hotel):
+async def process_hotel(hotel, on_demo_deployed=None):
 
     nom = hotel["nom"]
     url = hotel["url"]
@@ -98,7 +97,19 @@ async def process_hotel(hotel):
     # --------------------------------------------------------
 
 
-    deploy_hotel(hotel_dir)
+    await asyncio.to_thread(deploy_hotel, hotel_dir)
+
+    # Prépare le cache avant de déclarer la démo terminée.
+    if on_demo_deployed is not None:
+        print(
+            "[CACHE] Préparation du cache du chatbot...",
+            flush=True,
+        )
+
+        await on_demo_deployed(
+            hotel_dir.parent.name,
+            hotel_dir.name,
+        )
 
 
     # --------------------------------------------------------
@@ -149,8 +160,7 @@ def normalize_url(url):
 # ============================================================
 # WORKFLOW
 # ============================================================
-
-async def start(hotels, on_hotel_finished=None):
+async def start(hotels, on_hotel_finished=None, on_demo_deployed=None):
     import traceback
     from folders import slugify
 
@@ -171,7 +181,7 @@ async def start(hotels, on_hotel_finished=None):
             hotel = dict(hotel)
             hotel["url"] = normalize_url(hotel["url"])
 
-            resultat = await process_hotel(hotel)
+            resultat = await process_hotel(hotel, on_demo_deployed=on_demo_deployed)
 
             result_row = {
                 "nom": hotel.get("nom", ""),
