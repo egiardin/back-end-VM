@@ -1,6 +1,9 @@
 
 import asyncio
 import json
+import hashlib
+import tempfile
+from threading import RLock
 import os
 import time
 import uuid
@@ -11,6 +14,8 @@ from pathlib import Path
 import numpy as np
 import requests
 import uvicorn
+import torch
+from sentence_transformers import SentenceTransformer
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -49,7 +54,123 @@ if not GEMINI_API_KEY:
 gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 
 MODEL_NAME = "gemini-3.5-flash-lite"
-EMBEDDING_MODEL = "gemini-embedding-001"
+EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+EMBEDDING_CACHE_DIR = Path(
+    os.getenv("SACHA_EMBEDDING_CACHE_DIR", str(BASE_DIR / ".cache" / "sacha_embeddings"))
+)
+_embedding_model = None
+_embedding_lock = RLock()
+
+
+def get_embedding_model():
+    """Un modèle CPU par processus ; les accès sont sérialisés."""
+    global _embedding_model
+    with _embedding_lock:
+        if _embedding_model is None:
+            torch.set_num_threads(1)
+            print("[RAG] Chargement du modèle local sur CPU...")
+            _embedding_model = SentenceTransformer(EMBEDDING_MODEL, device="cpu")
+        return _embedding_model
+
+
+def split_for_model(text, model):
+    """Découpe les longs textes sans ignorer silencieusement leur fin."""
+    tokenizer = model.tokenizer
+    budget = model.max_seq_length - tokenizer.num_special_tokens_to_add(pair=False)
+    if budget < 1:
+        raise ValueError("Limite du modèle invalide.")
+    text = text.strip()
+    if not text:
+        return []
+    tokens = tokenizer.encode(text, add_special_tokens=False, truncation=False)
+    if len(tokens) <= budget:
+        return [text]
+    if len(text) < 2:
+        raise ValueError("Texte impossible à découper pour le modèle.")
+    middle = len(text) // 2
+    cut = text.rfind(" ", max(1, middle // 2), middle + 1)
+    if cut < 1:
+        cut = middle
+    return split_for_model(text[:cut], model) + split_for_model(text[cut:], model)
+
+
+def encode_local(texts):
+    with _embedding_lock:
+        model = get_embedding_model()
+        return np.asarray(model.encode(
+            texts, batch_size=16, normalize_embeddings=True,
+            convert_to_numpy=True, show_progress_bar=False,
+        ), dtype=np.float32)
+
+
+def valid_matrix(matrix, count, dimension):
+    return (
+        matrix.shape == (count, dimension)
+        and np.all(np.isfinite(matrix))
+        and np.all(np.linalg.norm(matrix, axis=1) > 0)
+    )
+
+
+def prepare_local_rag(rag_data):
+    """Ignore les vecteurs sans provenance ; conserve R2 en lecture seule.
+
+    Le cache disque est indexé par textes, modèle et version de découpage.
+    Une modification des textes crée automatiquement une nouvelle entrée.
+    """
+    if not isinstance(rag_data, list):
+        raise HTTPException(status_code=502, detail="Format RAG invalide : liste attendue.")
+    if any(not isinstance(item, dict) or not isinstance(item.get("text"), str)
+           for item in rag_data):
+        raise HTTPException(status_code=502, detail="Format RAG invalide : texte manquant.")
+    texts = [item["text"] for item in rag_data if item["text"].strip()]
+    if not texts:
+        raise HTTPException(status_code=503, detail="Aucune connaissance disponible pour cet établissement.")
+
+    key = hashlib.sha256(json.dumps(
+        [EMBEDDING_MODEL, "split-v1", texts], ensure_ascii=False,
+    ).encode("utf-8")).hexdigest()
+    cache_path = EMBEDDING_CACHE_DIR / (key + ".npz")
+
+    # Le verrou empêche deux premières requêtes de recalculer le même hôtel.
+    with _embedding_lock:
+        model = get_embedding_model()
+        chunks = [part for text in texts for part in split_for_model(text, model)]
+        dimension = model.get_sentence_embedding_dimension()
+        matrix = None
+        try:
+            with np.load(cache_path, allow_pickle=False) as cached:
+                candidate = cached["vectors"]
+            if valid_matrix(candidate, len(chunks), dimension):
+                matrix = candidate.astype(np.float32)
+                print("[RAG] Embeddings locaux chargés depuis le cache disque.")
+        except (OSError, ValueError, KeyError, EOFError):
+            pass
+
+        if matrix is None:
+            print(f"[RAG] Calcul local de {len(chunks)} passages (premier accès).")
+            matrix = encode_local(chunks)
+            if not valid_matrix(matrix, len(chunks), dimension):
+                raise RuntimeError("Le modèle a renvoyé des vecteurs invalides.")
+            temporary_path = None
+            try:
+                EMBEDDING_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(
+                    dir=EMBEDDING_CACHE_DIR, suffix=".npz", delete=False
+                ) as temporary:
+                    temporary_path = Path(temporary.name)
+                    np.savez_compressed(temporary, vectors=matrix)
+                os.replace(temporary_path, cache_path)
+            except OSError as error:
+                # Le chatbot fonctionne en RAM si le disque n'est pas accessible.
+                print(f"[RAG] Cache disque indisponible, cache RAM utilisé : {error}")
+            finally:
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
+
+        return [
+            {"text": text, "vector": vector}
+            for text, vector in zip(chunks, matrix)
+        ]
 
 
 # ==================================================
@@ -194,7 +315,7 @@ def load_hotel_rag(batch: str, site_id: str):
 
         response.raise_for_status()
 
-        rag_data = response.json()
+        rag_data = prepare_local_rag(response.json())
 
         print(
             f"[RAG] Fichier chargé en "
@@ -225,15 +346,12 @@ def search_relevant_chunks(
 
     embedding_start = now()
 
-    embedding_response = gemini_client.models.embed_content(
-        model=EMBEDDING_MODEL,
-        contents=query,
-    )
+    if not query.strip() or not rag_data or top_k <= 0:
+        return ""
 
-    query_vector = np.array(
-        embedding_response.embeddings[0].values,
-        dtype=np.float32,
-    )
+    with _embedding_lock:
+        parts = split_for_model(query, get_embedding_model())
+        query_vector = encode_local(parts).mean(axis=0)
 
     print(
         f"[METRIC][{request_id}] "
@@ -664,3 +782,8 @@ if __name__ == "__main__":
         port=8000,
         reload=True,
     )
+
+
+
+
+
