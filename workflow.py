@@ -58,7 +58,7 @@ async def process_hotel(hotel, on_demo_deployed=None):
     # scraping = await scrape_site(url, hotel_dir)
 
     # --------------------------------------------------------
-    # 3. CONNAISSANCES & VECTORISATION
+    # CONNAISSANCES & VECTORISATION
     # --------------------------------------------------------
     print()
     print("2/4 - Création des connaissances & vectorisation RAG")
@@ -66,26 +66,25 @@ async def process_hotel(hotel, on_demo_deployed=None):
     scraping = await scrape_site(url, hotel_dir)
     markdown_file = Path(scraping["knowledge_file"])
 
-    # On transforme le .md en connaissance.json
     json_rag_file = hotel_dir / "connaissance.json"
-    generate_rag_file(
-        markdown_path=markdown_file, output_json_path=json_rag_file
+
+    await asyncio.to_thread(
+        generate_rag_file,
+        markdown_path=markdown_file,
+        output_json_path=json_rag_file,
     )
 
-    # Optionnel : si tu ne veux même pas déployer le .md sur R2, tu peux le supprimer :
-    # markdown_file.unlink()
-
-
     # --------------------------------------------------------
-    # 4. CONTACTS
+    # CONTACTS
     # --------------------------------------------------------
-
     print()
     print("3/3 - Extraction des contacts")
 
-
-    contacts = extract_contacts(hotel_dir, url)
-
+    contacts = await asyncio.to_thread(
+        extract_contacts,
+        hotel_dir,
+        url,
+    )
     # --------------------------------------------------------
     # 4. CREATION URL DE LA DEMO
     # --------------------------------------------------------
